@@ -90,6 +90,15 @@ I write these tools in my own time and give them away, because good tools should
 
 ---
 
+## 🔏 Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org), for the Windows installers. Who builds, reviews
+and approves each signing, and what netNIMA sends over the network, are in
+[CODE_SIGNING.md](CODE_SIGNING.md).
+
+---
+
 ## 📜 License
 
 Apache License 2.0. See [LICENSE.md](LICENSE.md).

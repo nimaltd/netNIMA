@@ -13,6 +13,7 @@ jobs:
     name: ${{ matrix.name }}
     permissions:
       contents: write
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -56,6 +57,7 @@ jobs:
 
       # The release config builds netnima-helper first and puts it beside the app.
       - uses: tauri-apps/tauri-action@v0
+        id: tauri
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -75,6 +77,8 @@ jobs:
             - Linux: `chmod +x` the AppImage.
 
             What changed: [CHANGELOG.md](https://github.com/nimaltd/netNIMA/blob/main/CHANGELOG.md).
+
+            Code signing policy: [CODE_SIGNING.md](https://github.com/nimaltd/netNIMA/blob/main/CODE_SIGNING.md).
           releaseDraft: true
           prerelease: false
           args: --config src-tauri/tauri.release.conf.json ${{ matrix.args }}
@@ -122,3 +126,69 @@ jobs:
           must "$place/netNIMA.app/Contents/MacOS/netnima-helper" --version
           must test -x "$place/netNIMA.app/Contents/MacOS/netNIMA"
           hdiutil detach "$place" -force || true
+
+      # Windows: the installers signed with SignPath Foundation's certificate, as CODE_SIGNING.md
+      # says. Skipped until the project's SignPath settings are in the repository's Actions
+      # variables (SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG, SIGNPATH_SIGNING_POLICY_SLUG)
+      # and its API token in its secrets (SIGNPATH_API_TOKEN). Each signing waits for its approval
+      # in SignPath; then the signed files take the unsigned ones' place on the draft release.
+      - name: The installers to sign
+        if: runner.os == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        env:
+          BUILT: ${{ steps.tauri.outputs.artifactPaths }}
+        run: |
+          New-Item -ItemType Directory -Force unsigned | Out-Null
+          foreach ($path in ($env:BUILT | ConvertFrom-Json)) {
+            if ($path -match '\.(exe|msi)$') { Copy-Item $path unsigned/ }
+          }
+          Get-ChildItem unsigned | Format-Table Name, Length
+
+      - name: The installers to SignPath
+        id: unsigned
+        if: runner.os == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-unsigned
+          path: unsigned/
+
+      - name: Signed by SignPath
+        if: runner.os == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          # Each signing is approved by hand in SignPath: an hour to do it.
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed
+
+      - name: The signed installers on the release
+        if: runner.os == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/github-script@v7
+        env:
+          RELEASE_ID: ${{ steps.tauri.outputs.releaseId }}
+        with:
+          script: |
+            const fs = require("fs");
+            const path = require("path");
+            const { owner, repo } = context.repo;
+            const release_id = Number(process.env.RELEASE_ID);
+            const assets = await github.paginate(github.rest.repos.listReleaseAssets, { owner, repo, release_id });
+            for (const name of fs.readdirSync("signed")) {
+              const data = fs.readFileSync(path.join("signed", name));
+              const old = assets.find((asset) => asset.name === name);
+              if (old) await github.rest.repos.deleteReleaseAsset({ owner, repo, asset_id: old.id });
+              await github.rest.repos.uploadReleaseAsset({
+                owner,
+                repo,
+                release_id,
+                name,
+                data,
+                headers: { "content-type": "application/octet-stream", "content-length": data.length },
+              });
+              core.info(`signed: ${name}`);
+            }
